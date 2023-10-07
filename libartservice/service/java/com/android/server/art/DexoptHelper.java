@@ -58,6 +58,9 @@ import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -103,7 +106,7 @@ public class DexoptHelper {
             @NonNull List<String> packageNames, @NonNull DexoptParams params,
             @NonNull CancellationSignal cancellationSignal, @NonNull Executor dexoptExecutor,
             @Nullable Executor progressCallbackExecutor,
-            @Nullable Consumer<OperationProgress> progressCallback) {
+            @Nullable Consumer<OperationProgress> origProgressCallback) {
         Integer overallStatus =
                 cancellationSignal.isCanceled() ? DexoptResult.DEXOPT_CANCELLED : null;
 
@@ -148,7 +151,23 @@ public class DexoptHelper {
                 }, dexoptExecutor));
             }
 
+            Consumer<OperationProgress> progressCallback =
+                    DexoptHooks.maybeWrapDexoptProgressCallback(params, origProgressCallback);
+
             if (progressCallback != null) {
+                if (progressCallbackExecutor == null) {
+                    if (origProgressCallback == progressCallback) {
+                        // this is not a wrapper progress callback, and caller hasn't supplied the
+                        // executor
+                        throw new NullPointerException("progressCallbackExecutor");
+                    }
+                    var executor = new ThreadPoolExecutor(1 /* corePoolSize */,
+                            1 /* maximumPoolSize */, 60 /* keepAliveTime */, TimeUnit.SECONDS,
+                            new LinkedBlockingQueue<Runnable>());
+                    executor.allowCoreThreadTimeOut(true);
+                    progressCallbackExecutor = executor;
+                }
+
                 CompletableFuture.runAsync(() -> {
                     progressCallback.accept(OperationProgress.create(
                             0 /* current */, futures.size(), null /* packageDexoptResult */));
